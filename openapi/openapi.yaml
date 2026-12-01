@@ -1,0 +1,539 @@
+openapi: 3.0.3
+info:
+  title: techo-payments
+  version: 0.1.0
+  description: Cuentas de cobro, pagos simulados, mora y recibos de Techo. Proyecto académico con datos falsos; no se mueve dinero real.
+  license:
+    name: GPL-2.0-only
+    url: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+servers:
+  - url: http://payments:8202
+    description: Red interna de Compose
+tags:
+  - name: invoices
+  - name: payments
+  - name: balances
+  - name: receipts
+  - name: late-fee-rates
+  - name: operations
+paths:
+  /invoices:
+    get:
+      tags: [invoices]
+      operationId: listInvoices
+      summary: Lista cuentas de cobro
+      parameters:
+        - { name: tenantUserId, in: query, schema: { $ref: '#/components/schemas/UserId' } }
+        - { name: ownerUserId, in: query, schema: { $ref: '#/components/schemas/UserId' } }
+        - { name: leaseId, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/InvoiceStatus' } }
+        - { name: period, in: query, schema: { $ref: '#/components/schemas/Period' } }
+        - name: dueWithinDays
+          in: query
+          description: Solo cuentas con saldo que vencen entre hoy y los próximos días indicados
+          schema: { type: integer, minimum: 0, maximum: 3650 }
+        - $ref: '#/components/parameters/PageNumber'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Página de cuentas
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InvoicePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /invoices/generation:
+    post:
+      tags: [invoices]
+      operationId: generateInvoices
+      summary: Genera las cuentas del periodo a partir de los contratos activos
+      description: Repetir no duplica. Los contratos cuya vigencia no toca el periodo cuentan como omitidos.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [period]
+              properties:
+                period: { $ref: '#/components/schemas/Period' }
+      responses:
+        '200':
+          description: Resumen
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [created, skipped]
+                properties:
+                  created: { type: integer }
+                  skipped: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /invoices/overdue-evaluation:
+    post:
+      tags: [invoices]
+      operationId: evaluateOverdueInvoices
+      summary: Marca la mora y recalcula el interés
+      description: El interés se calcula por tramos entre abonos con el saldo de canon de cada uno y se redondea una sola vez. evaluated cuenta las cuentas sin pagar revisadas y overdue las que quedan vencidas en la fecha.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                asOf: { type: string, format: date }
+      responses:
+        '200':
+          description: Resumen
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [evaluated, overdue]
+                properties:
+                  evaluated: { type: integer }
+                  overdue: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /invoices/{id}:
+    get:
+      tags: [invoices]
+      operationId: getInvoice
+      summary: Detalle de una cuenta
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Cuenta con ítems y pagos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InvoiceDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /payments:
+    get:
+      tags: [payments]
+      operationId: listPayments
+      summary: Lista pagos
+      parameters:
+        - { name: invoiceId, in: query, schema: { type: string, format: uuid } }
+        - { name: tenantUserId, in: query, schema: { $ref: '#/components/schemas/UserId' } }
+        - $ref: '#/components/parameters/PageNumber'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Página de pagos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [payments]
+      operationId: registerPayment
+      summary: Registra un pago simulado
+      description: La misma llave con el mismo cuerpo devuelve la respuesta original con 201.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: De 1 a 255 caracteres ASCII imprimibles, con o sin comillas
+          schema: { type: string }
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invoiceId, amount, method]
+              properties:
+                invoiceId: { type: string, format: uuid }
+                amount: { type: integer, format: int64, minimum: 1 }
+                method: { $ref: '#/components/schemas/PaymentMethod' }
+                reference:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                  description: Si falta, el servicio genera una
+      responses:
+        '201':
+          description: Pago registrado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentRegistration' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/RuleViolation' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /payments/{id}:
+    get:
+      tags: [payments]
+      operationId: getPayment
+      summary: Consulta un pago
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Pago con inquilino y propietario
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentWithParties' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /balances/{tenantUserId}:
+    get:
+      tags: [balances]
+      operationId: getBalance
+      summary: Saldo de un inquilino
+      parameters:
+        - { name: tenantUserId, in: path, required: true, schema: { $ref: '#/components/schemas/UserId' } }
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Saldo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Balance' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /receipts/{paymentId}:
+    get:
+      tags: [receipts]
+      operationId: getReceipt
+      summary: Recibo de un pago
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Recibo; downloadUrl solo si está READY
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /receipts/{paymentId}/retry:
+    post:
+      tags: [receipts]
+      operationId: retryReceipt
+      summary: Vuelve a pedir un recibo fallido
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '202':
+          description: Recibo solicitado de nuevo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /late-fee-rates:
+    get:
+      tags: [late-fee-rates]
+      operationId: listLateFeeRates
+      summary: Lista las tasas de mora
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Tasas ordenadas por fecha
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/LateFeeRate' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /late-fee-rates/{validFrom}:
+    put:
+      tags: [late-fee-rates]
+      operationId: saveLateFeeRate
+      summary: Crea o reemplaza la tasa vigente desde una fecha
+      parameters:
+        - { name: validFrom, in: path, required: true, schema: { type: string, format: date } }
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [monthlyRate]
+              properties:
+                monthlyRate: { $ref: '#/components/schemas/MonthlyRate' }
+      responses:
+        '200':
+          description: Tasa guardada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LateFeeRate' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /health:
+    get:
+      tags: [operations]
+      operationId: health
+      summary: Salud del proceso
+      responses:
+        '200':
+          description: Activo
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [UP] }
+  /metrics:
+    get:
+      tags: [operations]
+      operationId: metrics
+      summary: Métricas en formato Prometheus
+      responses:
+        '200':
+          description: Métricas
+          content:
+            text/plain:
+              schema: { type: string }
+components:
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PaymentId:
+      name: paymentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PageNumber:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+    PageSize:
+      name: size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    RequestId:
+      name: X-Request-Id
+      in: header
+      description: Si falta o no cumple se genera uno; siempre vuelve en la respuesta
+      schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
+  responses:
+    BadRequest:
+      description: Datos no válidos o falta Idempotency-Key
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: No existe
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: Conflicto con el estado actual o petición con la misma llave en curso
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    RuleViolation:
+      description: El pago supera el saldo o la llave se usó con otro cuerpo
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    InternalError:
+      description: Fallo inesperado
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    BadGateway:
+      description: contracts respondió con error
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unavailable:
+      description: contracts no está disponible o el circuito está abierto
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    UserId:
+      type: string
+      minLength: 1
+      maxLength: 128
+    Period:
+      type: string
+      pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'
+    InvoiceStatus:
+      type: string
+      enum: [PENDING, PARTIAL, PAID, OVERDUE]
+    PaymentMethod:
+      type: string
+      enum: [SIMULATED_TRANSFER, SIMULATED_CARD, SIMULATED_CASH]
+    ReceiptStatus:
+      type: string
+      enum: [REQUESTED, READY, FAILED]
+    MonthlyRate:
+      type: number
+      description: Fracción mensual; 0.02 es el 2 por ciento
+      minimum: 0
+      maximum: 99.9999
+    Invoice:
+      type: object
+      required: [id, leaseId, unitId, tenantUserId, ownerUserId, period, issueDate, dueDate, totalAmount, paidAmount, pendingAmount, status]
+      properties:
+        id: { type: string, format: uuid }
+        leaseId: { type: string, format: uuid }
+        unitId: { type: string, format: uuid }
+        tenantUserId: { $ref: '#/components/schemas/UserId' }
+        ownerUserId: { $ref: '#/components/schemas/UserId' }
+        period: { $ref: '#/components/schemas/Period' }
+        issueDate: { type: string, format: date }
+        dueDate: { type: string, format: date }
+        totalAmount: { type: integer, format: int64 }
+        paidAmount: { type: integer, format: int64 }
+        pendingAmount: { type: integer, format: int64 }
+        status: { $ref: '#/components/schemas/InvoiceStatus' }
+    InvoiceItem:
+      type: object
+      required: [concept, description, amount]
+      properties:
+        concept: { type: string, enum: [RENT, LATE_INTEREST, OTHER] }
+        description: { type: string }
+        amount: { type: integer, format: int64 }
+    InvoiceDetail:
+      allOf:
+        - $ref: '#/components/schemas/Invoice'
+        - type: object
+          required: [items, payments]
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/InvoiceItem' }
+            payments:
+              type: array
+              items: { $ref: '#/components/schemas/Payment' }
+    Payment:
+      type: object
+      required: [id, invoiceId, amount, method, reference, paidAt]
+      properties:
+        id: { type: string, format: uuid }
+        invoiceId: { type: string, format: uuid }
+        amount: { type: integer, format: int64 }
+        method: { $ref: '#/components/schemas/PaymentMethod' }
+        reference: { type: string }
+        paidAt: { type: string, format: date-time }
+    PaymentWithParties:
+      allOf:
+        - $ref: '#/components/schemas/Payment'
+        - type: object
+          required: [tenantUserId, ownerUserId]
+          properties:
+            tenantUserId: { $ref: '#/components/schemas/UserId' }
+            ownerUserId: { $ref: '#/components/schemas/UserId' }
+    PaymentRegistration:
+      type: object
+      required: [payment, invoice, receipt]
+      properties:
+        payment: { $ref: '#/components/schemas/Payment' }
+        invoice:
+          type: object
+          required: [status, pendingAmount]
+          properties:
+            status: { $ref: '#/components/schemas/InvoiceStatus' }
+            pendingAmount: { type: integer, format: int64 }
+        receipt:
+          type: object
+          required: [id, number, status]
+          properties:
+            id: { type: string, format: uuid }
+            number: { type: string, pattern: '^TECHO-[0-9]{4}-[0-9]{6}$' }
+            status: { $ref: '#/components/schemas/ReceiptStatus' }
+    Balance:
+      type: object
+      required: [tenantUserId, pendingAmount, overdueAmount, openInvoices]
+      properties:
+        tenantUserId: { $ref: '#/components/schemas/UserId' }
+        pendingAmount: { type: integer, format: int64 }
+        overdueAmount: { type: integer, format: int64 }
+        openInvoices: { type: integer }
+        nextDueDate: { type: string, format: date }
+    Receipt:
+      type: object
+      required: [id, paymentId, number, status]
+      properties:
+        id: { type: string, format: uuid }
+        paymentId: { type: string, format: uuid }
+        number: { type: string, pattern: '^TECHO-[0-9]{4}-[0-9]{6}$' }
+        status: { $ref: '#/components/schemas/ReceiptStatus' }
+        downloadUrl: { type: string, format: uri }
+    LateFeeRate:
+      type: object
+      required: [validFrom, monthlyRate]
+      properties:
+        validFrom: { type: string, format: date }
+        monthlyRate: { $ref: '#/components/schemas/MonthlyRate' }
+    Page:
+      type: object
+      required: [items, page, size, total]
+      properties:
+        page: { type: integer }
+        size: { type: integer }
+        total: { type: integer }
+    InvoicePage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/Invoice' }
+    PaymentPage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/Payment' }
+    Problem:
+      type: object
+      required: [type, title, status, detail, instance, code, errors]
+      properties:
+        type: { type: string, example: 'about:blank' }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        code: { type: string }
+        requestId: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }

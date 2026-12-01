@@ -1,0 +1,16 @@
+export const environment: Record<string, string> = {
+  DB_HOST: 'postgres',
+  DB_PORT: '5432',
+  DB_NAME: 'techo',
+  DB_SCHEMA: 'payments',
+  DB_USER: 'payments_app',
+  DB_PASSWORD: 'techo-local-payments',
+  CONTRACTS_URL: 'http://contracts:8201',
+  AWS_REGION: 'us-east-1',
+  EVENT_PUBLISHER: 'sqs-routes',
+  EVENT_ROUTES_FILE: '/app/config/event-routes.json',
+  QUEUE_NOTIFICATIONS_URL: 'http://queue:9324/000000000000/techo-notification-events',
+  QUEUE_RECEIPT_REQUESTS_URL: 'http://queue:9324/000000000000/techo-receipt-requests',
+  QUEUE_RECEIPT_RESULTS_URL: 'http://queue:9324/000000000000/techo-receipt-results',
+  S3_BUCKET: 'techo-files',
+};

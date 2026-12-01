@@ -1,0 +1,13 @@
+*
+!.dockerignore
+!LICENSE
+!Dockerfile
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.build.json
+!vitest.config.mts
+!config/event-routes.json
+!openapi/openapi.yaml
+!src/**/*.ts
+!test/**/*.ts
