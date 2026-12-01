@@ -32,3 +32,9 @@ describe('configuración', () => {
     expect(() => loadConfiguration({ ...example, DB_SCHEMA: 'a b' })).toThrow('DB_SCHEMA');
   });
 });
+
+describe("demo mora rota", () => {
+  it("falla a proposito para la demo", () => {
+    expect(1).toBe(2);
+  });
+});
